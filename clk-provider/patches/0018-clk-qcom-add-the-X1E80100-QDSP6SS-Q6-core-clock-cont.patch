@@ -1,32 +1,27 @@
-From 0e5d47dd62e159b11fd186c130d73b7437371df8 Mon Sep 17 00:00:00 2001
+From 1604a51f2b2a51bcf089fa9c8d11b2871eddbfe9 Mon Sep 17 00:00:00 2001
 From: Kirill Mitrofanov <kmitrqq@gmail.com>
 Date: Sat, 17 Oct 2026 12:59:42 +0300
-Subject: [PATCH 15/17] clk: qcom: add the X1E80100 QDSP6SS Q6 core clock
+Subject: [PATCH 18/20] clk: qcom: add the X1E80100 QDSP6SS Q6 core clock
  controller
 
 The Q6 core PLL (Lucid OLE) and core RCG of the X1E80100 ADSP and CDSP sit
 inside the QDSP6 subsystem. They lose their state on every subsystem
 reset, and the CDSP ones can only be accessed after the boot FSM powered
-the core up. So the provider never reads the hardware on its own: the
-PLL is programmed in .prepare every time, the rate comes from the L value
-it is programmed with, and turning it off is left to the subsystem reset
-the remoteproc driver does when it stops the DSP. Both clocks are marked
-CLK_IGNORE_UNUSED for the same reason.
-
-The PLL sequence is the hypervisor (QHEE) one. It differs from
-clk_lucid_ole_pll_configure() in its calibration handshake, in writing
-only CAL_L in the upper L_VAL bits and in enabling only the main output.
+the core up. Program the PLL and core RCG in .prepare (sleeping context)
+and gate the CDSP Q6SS_CC branches in .unprepare so qcom_q6v5_adsp does
+not map Q6SS_CC directly.
 
 Assisted-by: Claude Opus 5.5
+Assisted-by: Antigravity
 ---
  drivers/clk/qcom/Kconfig           |   9 +
  drivers/clk/qcom/Makefile          |   1 +
- drivers/clk/qcom/q6sscc-x1e80100.c | 274 +++++++++++++++++++++++++++++
- 3 files changed, 284 insertions(+)
+ drivers/clk/qcom/q6sscc-x1e80100.c | 287 +++++++++++++++++++++++++++++
+ 3 files changed, 297 insertions(+)
  create mode 100644 drivers/clk/qcom/q6sscc-x1e80100.c
 
 diff --git a/drivers/clk/qcom/Kconfig b/drivers/clk/qcom/Kconfig
-index 40b595acb686..2d9d2d61398f 100644
+index 40b595acb..2d9d2d613 100644
 --- a/drivers/clk/qcom/Kconfig
 +++ b/drivers/clk/qcom/Kconfig
 @@ -284,6 +284,15 @@ config CLK_X1E80100_GPUCC
@@ -46,7 +41,7 @@ index 40b595acb686..2d9d2d61398f 100644
  	tristate "X1E80100 TCSR Clock Controller"
  	depends on ARM64 || COMPILE_TEST
 diff --git a/drivers/clk/qcom/Makefile b/drivers/clk/qcom/Makefile
-index daf25d583be2..8488f124a59b 100644
+index daf25d583..8488f124a 100644
 --- a/drivers/clk/qcom/Makefile
 +++ b/drivers/clk/qcom/Makefile
 @@ -52,6 +52,7 @@ obj-$(CONFIG_CLK_X1E80100_CAMCC) += camcc-x1e80100.o
@@ -59,10 +54,10 @@ index daf25d583be2..8488f124a59b 100644
  obj-$(CONFIG_CLK_X1P42100_GPUCC) += gpucc-x1p42100.o
 diff --git a/drivers/clk/qcom/q6sscc-x1e80100.c b/drivers/clk/qcom/q6sscc-x1e80100.c
 new file mode 100644
-index 000000000000..a5f3ebfc7dd8
+index 000000000..10b42a0fd
 --- /dev/null
 +++ b/drivers/clk/qcom/q6sscc-x1e80100.c
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,287 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * X1E80100 QDSP6SS (ADSP and CDSP) Q6 core clock controller, for Linux at EL2.
@@ -118,10 +113,14 @@ index 000000000000..a5f3ebfc7dd8
 +#define RCG_CMD			0x0
 +#define RCG_CFG			0x4
 +#define RCG_CMD_UPDATE		BIT(0)
++#define RCG_CMD_ROOT_EN		BIT(1)
++#define CBCR_BIT22		BIT(22)
++#define CDSP_Q6SS_CC_OFF_A004	0xa004
 +
 +struct q6sscc_desc {
 +	u32 core_rcg;		/* core RCG offset */
 +	u32 core_rcg_cfg;	/* PLL main output, divide by 1 */
++	bool gate_on_unprepare;
 +};
 +
 +struct q6sscc {
@@ -173,14 +172,6 @@ index 000000000000..a5f3ebfc7dd8
 +	val = readl(base + PLL_L_VAL) & ~PLL_L_VAL_CAL_L;
 +	writel(val | FIELD_PREP(PLL_L_VAL_CAL_L, Q6_PLL_CAL_L), base + PLL_L_VAL);
 +
-+	return 0;
-+}
-+
-+static int q6sscc_pll_enable(struct clk_hw *hw)
-+{
-+	struct q6sscc *cc = container_of(hw, struct q6sscc, pll);
-+	void __iomem *base = cc->base;
-+
 +	writel(PLL_OPMODE_RUN, base + PLL_OPMODE);
 +	writel(readl(base + PLL_MODE) | PLL_MODE_RESET_N, base + PLL_MODE);
 +	writel(readl(base + PLL_MODE) | PLL_MODE_OUTCTRL, base + PLL_MODE);
@@ -191,12 +182,12 @@ index 000000000000..a5f3ebfc7dd8
 +}
 +
 +/* The subsystem reset on DSP stop turns the PLL off; the block may be unpowered by then */
-+static void q6sscc_pll_disable(struct clk_hw *hw)
++static void q6sscc_pll_unprepare(struct clk_hw *hw)
 +{
 +	container_of(hw, struct q6sscc, pll)->pll_on = false;
 +}
 +
-+static int q6sscc_pll_is_enabled(struct clk_hw *hw)
++static int q6sscc_pll_is_prepared(struct clk_hw *hw)
 +{
 +	return container_of(hw, struct q6sscc, pll)->pll_on;
 +}
@@ -208,14 +199,13 @@ index 000000000000..a5f3ebfc7dd8
 +
 +static const struct clk_ops q6sscc_pll_ops = {
 +	.prepare = q6sscc_pll_prepare,
-+	.enable = q6sscc_pll_enable,
-+	.disable = q6sscc_pll_disable,
-+	.is_enabled = q6sscc_pll_is_enabled,
++	.unprepare = q6sscc_pll_unprepare,
++	.is_prepared = q6sscc_pll_is_prepared,
 +	.recalc_rate = q6sscc_pll_recalc_rate,
 +};
 +
 +/* Core RCG: switch to the PLL main output at divide by 1 */
-+static int q6sscc_core_enable(struct clk_hw *hw)
++static int q6sscc_core_prepare(struct clk_hw *hw)
 +{
 +	struct q6sscc *cc = container_of(hw, struct q6sscc, core);
 +	void __iomem *rcg = cc->base + cc->desc->core_rcg;
@@ -224,19 +214,36 @@ index 000000000000..a5f3ebfc7dd8
 +
 +	writel(cc->desc->core_rcg_cfg, rcg + RCG_CFG);
 +	writel(readl(rcg + RCG_CMD) | RCG_CMD_UPDATE, rcg + RCG_CMD);
-+	ret = readl_poll_timeout_atomic(rcg + RCG_CMD, val, !(val & RCG_CMD_UPDATE), 1, 100000);
++	ret = readl_poll_timeout(rcg + RCG_CMD, val, !(val & RCG_CMD_UPDATE), 1, 100000);
 +	if (!ret)
 +		cc->core_on = true;
 +
 +	return ret;
 +}
 +
-+static void q6sscc_core_disable(struct clk_hw *hw)
++static void q6sscc_core_unprepare(struct clk_hw *hw)
 +{
-+	container_of(hw, struct q6sscc, core)->core_on = false;
++	static const u32 bit22_branches[] = {
++		0x8060, 0x8080, 0x80a0, 0x80c0, 0x8100, 0x81c8, 0x8040,
++	};
++	struct q6sscc *cc = container_of(hw, struct q6sscc, core);
++	void __iomem *base = cc->base;
++	int i;
++
++	if (cc->desc->gate_on_unprepare) {
++		writel(readl(base + CDSP_Q6SS_CC_OFF_A004) | 0xff,
++		       base + CDSP_Q6SS_CC_OFF_A004);
++		writel(readl(base + cc->desc->core_rcg + RCG_CMD) & ~RCG_CMD_ROOT_EN,
++		       base + cc->desc->core_rcg + RCG_CMD);
++		for (i = 0; i < ARRAY_SIZE(bit22_branches); i++)
++			writel(readl(base + bit22_branches[i]) | CBCR_BIT22,
++			       base + bit22_branches[i]);
++	}
++
++	cc->core_on = false;
 +}
 +
-+static int q6sscc_core_is_enabled(struct clk_hw *hw)
++static int q6sscc_core_is_prepared(struct clk_hw *hw)
 +{
 +	return container_of(hw, struct q6sscc, core)->core_on;
 +}
@@ -247,9 +254,9 @@ index 000000000000..a5f3ebfc7dd8
 +}
 +
 +static const struct clk_ops q6sscc_core_ops = {
-+	.enable = q6sscc_core_enable,
-+	.disable = q6sscc_core_disable,
-+	.is_enabled = q6sscc_core_is_enabled,
++	.prepare = q6sscc_core_prepare,
++	.unprepare = q6sscc_core_unprepare,
++	.is_prepared = q6sscc_core_is_prepared,
 +	.recalc_rate = q6sscc_core_recalc_rate,
 +};
 +
@@ -317,6 +324,7 @@ index 000000000000..a5f3ebfc7dd8
 +static const struct q6sscc_desc cdsp_q6sscc_desc = {
 +	.core_rcg = 0x8020,
 +	.core_rcg_cfg = 0x100201,	/* same, under hardware clock control */
++	.gate_on_unprepare = true,
 +};
 +
 +static const struct of_device_id q6sscc_match[] = {
@@ -338,5 +346,5 @@ index 000000000000..a5f3ebfc7dd8
 +MODULE_DESCRIPTION("Qualcomm X1E80100 QDSP6SS Q6 core clock controller");
 +MODULE_LICENSE("GPL");
 -- 
-2.55.0
+2.56.1
 

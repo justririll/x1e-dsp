@@ -1,26 +1,28 @@
-From 501ab635fa6f5687ae95d16698ec222f90263025 Mon Sep 17 00:00:00 2001
+From 4529b32d84135111b57403e6657cd7f1b2d49117 Mon Sep 17 00:00:00 2001
 From: Kirill Mitrofanov <kmitrqq@gmail.com>
-Date: Sun, 18 Oct 2026 12:29:52 +0300
-Subject: [PATCH 07/17] dt-bindings: remoteproc: add X1E80100 ADSP and CDSP
+Date: Sun, 6 Dec 2026 16:53:31 +0300
+Subject: [PATCH 08/20] dt-bindings: remoteproc: add X1E80100 ADSP and CDSP
  without TZ PAS
 
 Linux at EL2 on X1E80100 has no hypervisor to set the DSPs up and starts
 them itself through the QDSP6SS boot FSM, like qcom,sc7280-adsp-pil.
 Describe the two DSPs for that case: both carry a main and a DTB image,
-and take the PDC and AOSS resets and the TCSR halt registers.
+take the PDC and AOSS resets, the TCSR halt registers, and the MMIO
+regions and clocks needed for bring-up and stop.
 
 Assisted-by: Claude Opus 5.5
+Assisted-by: Antigravity
 ---
- .../remoteproc/qcom,x1e80100-adsp-pil.yaml    | 204 ++++++++++++++++++
- 1 file changed, 204 insertions(+)
+ .../remoteproc/qcom,x1e80100-adsp-pil.yaml    | 264 ++++++++++++++++++
+ 1 file changed, 264 insertions(+)
  create mode 100644 Documentation/devicetree/bindings/remoteproc/qcom,x1e80100-adsp-pil.yaml
 
 diff --git a/Documentation/devicetree/bindings/remoteproc/qcom,x1e80100-adsp-pil.yaml b/Documentation/devicetree/bindings/remoteproc/qcom,x1e80100-adsp-pil.yaml
 new file mode 100644
-index 000000000000..74c67cb0ff80
+index 000000000..2cfc5546a
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/remoteproc/qcom,x1e80100-adsp-pil.yaml
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,264 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -45,8 +47,12 @@ index 000000000000..74c67cb0ff80
 +      - qcom,x1e80100-cdsp-pil
 +
 +  reg:
-+    items:
-+      - description: qdsp6ss register
++    minItems: 4
++    maxItems: 11
++
++  reg-names:
++    minItems: 4
++    maxItems: 11
 +
 +  iommus:
 +    maxItems: 1
@@ -63,12 +69,12 @@ index 000000000000..74c67cb0ff80
 +      - const: stop-ack
 +
 +  clocks:
-+    items:
-+      - description: XO clock
++    minItems: 1
++    maxItems: 2
 +
 +  clock-names:
-+    items:
-+      - const: xo
++    minItems: 1
++    maxItems: 2
 +
 +  power-domains:
 +    minItems: 2
@@ -142,6 +148,7 @@ index 000000000000..74c67cb0ff80
 +required:
 +  - compatible
 +  - reg
++  - reg-names
 +  - interrupts
 +  - interrupt-names
 +  - clocks
@@ -162,6 +169,37 @@ index 000000000000..74c67cb0ff80
 +          const: qcom,x1e80100-adsp-pil
 +    then:
 +      properties:
++        reg:
++          items:
++            - description: QDSP6SS registers
++            - description: Q6SS clock controller registers
++            - description: LPASS MCC registers
++            - description: LPASS LPI TCM branch clock registers
++            - description: LPASS core GDSC registers
++            - description: LPASS core clock controller registers
++            - description: LPASS AON clock controller registers
++            - description: LPASS audio PLL registers
++            - description: LPASS LPMLA registers
++            - description: SSC SCC registers
++            - description: LPASS host link registers
++        reg-names:
++          items:
++            - const: qdsp6ss
++            - const: q6ss_cc
++            - const: lpass_mcc
++            - const: lpass_tcm
++            - const: lpass_core_gdsc
++            - const: lpass_core_cc
++            - const: lpass_aon_cc
++            - const: lpass_audio_pll
++            - const: lpass_lpmla
++            - const: ssc_scc
++            - const: lpass_host_link
++        clocks:
++          maxItems: 1
++        clock-names:
++          items:
++            - const: xo
 +        power-domains:
 +          maxItems: 2
 +        power-domain-names:
@@ -171,6 +209,24 @@ index 000000000000..74c67cb0ff80
 +        iommus: false
 +    else:
 +      properties:
++        reg:
++          items:
++            - description: QDSP6SS registers
++            - description: Q6SS clock controller registers
++            - description: Turing clock controller registers
++            - description: ACD MND registers
++        reg-names:
++          items:
++            - const: qdsp6ss
++            - const: q6ss_cc
++            - const: turing_cc
++            - const: acd_mnd
++        clocks:
++          minItems: 2
++        clock-names:
++          items:
++            - const: xo
++            - const: cfg_ahb
 +        power-domains:
 +          minItems: 3
 +        power-domain-names:
@@ -186,6 +242,7 @@ index 000000000000..74c67cb0ff80
 +examples:
 +  - |
 +    #include <dt-bindings/clock/qcom,rpmh.h>
++    #include <dt-bindings/clock/qcom,x1e80100-gcc.h>
 +    #include <dt-bindings/interrupt-controller/arm-gic.h>
 +    #include <dt-bindings/interrupt-controller/irq.h>
 +    #include <dt-bindings/power/qcom,rpmhpd.h>
@@ -194,7 +251,11 @@ index 000000000000..74c67cb0ff80
 +
 +    remoteproc@32300000 {
 +        compatible = "qcom,x1e80100-cdsp-pil";
-+        reg = <0x32300000 0x10000>;
++        reg = <0x32300000 0x10000>,
++              <0x32340000 0x10000>,
++              <0x32000000 0x20000>,
++              <0x32350000 0x1000>;
++        reg-names = "qdsp6ss", "q6ss_cc", "turing_cc", "acd_mnd";
 +
 +        interrupts-extended = <&intc GIC_SPI 578 IRQ_TYPE_EDGE_RISING>,
 +                              <&smp2p_cdsp_in 0 IRQ_TYPE_EDGE_RISING>,
@@ -203,8 +264,9 @@ index 000000000000..74c67cb0ff80
 +                              <&smp2p_cdsp_in 3 IRQ_TYPE_EDGE_RISING>;
 +        interrupt-names = "wdog", "fatal", "ready", "handover", "stop-ack";
 +
-+        clocks = <&rpmhcc RPMH_CXO_CLK>;
-+        clock-names = "xo";
++        clocks = <&rpmhcc RPMH_CXO_CLK>,
++                 <&gcc GCC_TURING_CFG_AHB_CLK>;
++        clock-names = "xo", "cfg_ahb";
 +
 +        power-domains = <&rpmhpd RPMHPD_CX>,
 +                        <&rpmhpd RPMHPD_MXC>,
@@ -226,5 +288,5 @@ index 000000000000..74c67cb0ff80
 +        qcom,smem-state-names = "stop";
 +    };
 -- 
-2.55.0
+2.56.1
 

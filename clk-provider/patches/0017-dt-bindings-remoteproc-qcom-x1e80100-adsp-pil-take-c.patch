@@ -1,0 +1,139 @@
+From 53d5b4ab51898937c2cbd697c3dcd6c14231f3bf Mon Sep 17 00:00:00 2001
+From: Kirill Mitrofanov <kmitrqq@gmail.com>
+Date: Sun, 6 Dec 2026 16:54:59 +0300
+Subject: [PATCH 17/20] dt-bindings: remoteproc: qcom,x1e80100-adsp-pil: take
+ core clock from q6sscc
+
+Replace the q6ss_cc register region with the Q6 core clock provided by
+the X1E80100 QDSP6SS clock controller.
+
+Assisted-by: Claude Opus 5.5
+Assisted-by: Antigravity
+---
+ .../remoteproc/qcom,x1e80100-adsp-pil.yaml    | 33 +++++++++----------
+ 1 file changed, 16 insertions(+), 17 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/remoteproc/qcom,x1e80100-adsp-pil.yaml b/Documentation/devicetree/bindings/remoteproc/qcom,x1e80100-adsp-pil.yaml
+index 2cfc5546a..1e3ce7983 100644
+--- a/Documentation/devicetree/bindings/remoteproc/qcom,x1e80100-adsp-pil.yaml
++++ b/Documentation/devicetree/bindings/remoteproc/qcom,x1e80100-adsp-pil.yaml
+@@ -22,12 +22,12 @@ properties:
+       - qcom,x1e80100-cdsp-pil
+ 
+   reg:
+-    minItems: 4
+-    maxItems: 11
++    minItems: 3
++    maxItems: 10
+ 
+   reg-names:
+-    minItems: 4
+-    maxItems: 11
++    minItems: 3
++    maxItems: 10
+ 
+   iommus:
+     maxItems: 1
+@@ -44,12 +44,12 @@ properties:
+       - const: stop-ack
+ 
+   clocks:
+-    minItems: 1
+-    maxItems: 2
++    minItems: 2
++    maxItems: 3
+ 
+   clock-names:
+-    minItems: 1
+-    maxItems: 2
++    minItems: 2
++    maxItems: 3
+ 
+   power-domains:
+     minItems: 2
+@@ -147,7 +147,6 @@ allOf:
+         reg:
+           items:
+             - description: QDSP6SS registers
+-            - description: Q6SS clock controller registers
+             - description: LPASS MCC registers
+             - description: LPASS LPI TCM branch clock registers
+             - description: LPASS core GDSC registers
+@@ -160,7 +159,6 @@ allOf:
+         reg-names:
+           items:
+             - const: qdsp6ss
+-            - const: q6ss_cc
+             - const: lpass_mcc
+             - const: lpass_tcm
+             - const: lpass_core_gdsc
+@@ -171,10 +169,11 @@ allOf:
+             - const: ssc_scc
+             - const: lpass_host_link
+         clocks:
+-          maxItems: 1
++          maxItems: 2
+         clock-names:
+           items:
+             - const: xo
++            - const: core
+         power-domains:
+           maxItems: 2
+         power-domain-names:
+@@ -187,20 +186,19 @@ allOf:
+         reg:
+           items:
+             - description: QDSP6SS registers
+-            - description: Q6SS clock controller registers
+             - description: Turing clock controller registers
+             - description: ACD MND registers
+         reg-names:
+           items:
+             - const: qdsp6ss
+-            - const: q6ss_cc
+             - const: turing_cc
+             - const: acd_mnd
+         clocks:
+-          minItems: 2
++          minItems: 3
+         clock-names:
+           items:
+             - const: xo
++            - const: core
+             - const: cfg_ahb
+         power-domains:
+           minItems: 3
+@@ -218,6 +216,7 @@ examples:
+   - |
+     #include <dt-bindings/clock/qcom,rpmh.h>
+     #include <dt-bindings/clock/qcom,x1e80100-gcc.h>
++    #include <dt-bindings/clock/qcom,x1e80100-q6sscc.h>
+     #include <dt-bindings/interrupt-controller/arm-gic.h>
+     #include <dt-bindings/interrupt-controller/irq.h>
+     #include <dt-bindings/power/qcom,rpmhpd.h>
+@@ -227,10 +226,9 @@ examples:
+     remoteproc@32300000 {
+         compatible = "qcom,x1e80100-cdsp-pil";
+         reg = <0x32300000 0x10000>,
+-              <0x32340000 0x10000>,
+               <0x32000000 0x20000>,
+               <0x32350000 0x1000>;
+-        reg-names = "qdsp6ss", "q6ss_cc", "turing_cc", "acd_mnd";
++        reg-names = "qdsp6ss", "turing_cc", "acd_mnd";
+ 
+         interrupts-extended = <&intc GIC_SPI 578 IRQ_TYPE_EDGE_RISING>,
+                               <&smp2p_cdsp_in 0 IRQ_TYPE_EDGE_RISING>,
+@@ -240,8 +238,9 @@ examples:
+         interrupt-names = "wdog", "fatal", "ready", "handover", "stop-ack";
+ 
+         clocks = <&rpmhcc RPMH_CXO_CLK>,
++                 <&cdsp_q6sscc Q6SSCC_Q6_CORE_CLK_SRC>,
+                  <&gcc GCC_TURING_CFG_AHB_CLK>;
+-        clock-names = "xo", "cfg_ahb";
++        clock-names = "xo", "core", "cfg_ahb";
+ 
+         power-domains = <&rpmhpd RPMHPD_CX>,
+                         <&rpmhpd RPMHPD_MXC>,
+-- 
+2.56.1
+

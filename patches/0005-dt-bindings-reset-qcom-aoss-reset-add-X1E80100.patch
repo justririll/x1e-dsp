@@ -1,7 +1,7 @@
-From 2667bd02265da182f1d6a51d149afc9384c5d720 Mon Sep 17 00:00:00 2001
+From a9a593f37f676026ee320b076026a55edad6449a Mon Sep 17 00:00:00 2001
 From: Kirill Mitrofanov <kmitrqq@gmail.com>
 Date: Sun, 18 Oct 2026 12:29:52 +0300
-Subject: [PATCH 05/12] dt-bindings: reset: qcom,aoss-reset: add X1E80100
+Subject: [PATCH 05/15] dt-bindings: reset: qcom,aoss-reset: add X1E80100
 
 Add X1E80100, whose AOSS_CC_RST_CTL block also restarts the Turing
 (CDSP) subsystem, and an ID for that restart.
@@ -13,7 +13,7 @@ Assisted-by: Claude Opus 5.5
  2 files changed, 5 insertions(+)
 
 diff --git a/Documentation/devicetree/bindings/reset/qcom,aoss-reset.yaml b/Documentation/devicetree/bindings/reset/qcom,aoss-reset.yaml
-index 24beb712b56d..4afda6cdd2a6 100644
+index 24beb712b..4afda6cdd 100644
 --- a/Documentation/devicetree/bindings/reset/qcom,aoss-reset.yaml
 +++ b/Documentation/devicetree/bindings/reset/qcom,aoss-reset.yaml
 @@ -30,6 +30,10 @@ properties:
@@ -28,7 +28,7 @@ index 24beb712b56d..4afda6cdd2a6 100644
      maxItems: 1
  
 diff --git a/include/dt-bindings/reset/qcom,sdm845-aoss.h b/include/dt-bindings/reset/qcom,sdm845-aoss.h
-index 476c5fc873b6..dbfdfc8cac61 100644
+index 476c5fc87..dbfdfc8ca 100644
 --- a/include/dt-bindings/reset/qcom,sdm845-aoss.h
 +++ b/include/dt-bindings/reset/qcom,sdm845-aoss.h
 @@ -13,5 +13,6 @@
@@ -39,5 +39,5 @@ index 476c5fc873b6..dbfdfc8cac61 100644
  
  #endif
 -- 
-2.55.0
+2.56.1
 

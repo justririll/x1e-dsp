@@ -1,0 +1,52 @@
+From 1be12f5bab9f689d146b0fc63be3c7f78681985f Mon Sep 17 00:00:00 2001
+From: Kirill Mitrofanov <kmitrqq@gmail.com>
+Date: Sun, 6 Dec 2026 16:53:47 +0300
+Subject: [PATCH 12/20] clk: qcom: gcc-x1e80100: add gcc_turing_cfg_ahb_clk
+
+Expose the GCC Turing CFG AHB branch clock at 0x45008 so the X1E80100
+CDSP remoteproc driver can gate it around the NSP NoC halt through the
+clock framework instead of mapping GCC registers directly.
+
+Assisted-by: Antigravity
+---
+ drivers/clk/qcom/gcc-x1e80100.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/drivers/clk/qcom/gcc-x1e80100.c b/drivers/clk/qcom/gcc-x1e80100.c
+index 8c146d62c..d61427a96 100644
+--- a/drivers/clk/qcom/gcc-x1e80100.c
++++ b/drivers/clk/qcom/gcc-x1e80100.c
+@@ -6868,6 +6868,22 @@ static struct gdsc gcc_usb_2_phy_gdsc = {
+ 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+ };
+ 
++static struct clk_branch gcc_turing_cfg_ahb_clk = {
++	.halt_reg = 0x45008,
++	.halt_check = BRANCH_HALT,
++	.hwcg_reg = 0x45008,
++	.hwcg_bit = 1,
++	.clkr = {
++		.enable_reg = 0x45008,
++		.enable_mask = BIT(0),
++		.hw.init = &(const struct clk_init_data) {
++			.name = "gcc_turing_cfg_ahb_clk",
++			.flags = CLK_IGNORE_UNUSED,
++			.ops = &clk_branch2_ops,
++		},
++	},
++};
++
+ static struct clk_regmap *gcc_x1e80100_clocks[] = {
+ 	[GCC_AGGRE_NOC_USB_NORTH_AXI_CLK] = &gcc_aggre_noc_usb_north_axi_clk.clkr,
+ 	[GCC_AGGRE_NOC_USB_SOUTH_AXI_CLK] = &gcc_aggre_noc_usb_south_axi_clk.clkr,
+@@ -7245,6 +7261,7 @@ static struct clk_regmap *gcc_x1e80100_clocks[] = {
+ 	[GCC_UFS_PHY_RX_SYMBOL_0_CLK_SRC] = &gcc_ufs_phy_rx_symbol_0_clk_src.clkr,
+ 	[GCC_UFS_PHY_RX_SYMBOL_1_CLK_SRC] = &gcc_ufs_phy_rx_symbol_1_clk_src.clkr,
+ 	[GCC_UFS_PHY_TX_SYMBOL_0_CLK_SRC] = &gcc_ufs_phy_tx_symbol_0_clk_src.clkr,
++	[GCC_TURING_CFG_AHB_CLK] = &gcc_turing_cfg_ahb_clk.clkr,
+ };
+ 
+ static struct gdsc *gcc_x1e80100_gdscs[] = {
+-- 
+2.56.1
+

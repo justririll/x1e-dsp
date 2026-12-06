@@ -1,0 +1,29 @@
+From be59fbd1dc85c1992f0358b5cfb4a72aa5549a4f Mon Sep 17 00:00:00 2001
+From: Kirill Mitrofanov <kmitrqq@gmail.com>
+Date: Sun, 6 Dec 2026 16:53:31 +0300
+Subject: [PATCH 07/20] dt-bindings: clock: qcom,x1e80100-gcc: add
+ GCC_TURING_CFG_AHB_CLK
+
+Add the GCC Turing CFG AHB branch clock ID used when stopping the CDSP
+from Linux at EL2 without the hypervisor.
+
+Assisted-by: Antigravity
+---
+ include/dt-bindings/clock/qcom,x1e80100-gcc.h | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/include/dt-bindings/clock/qcom,x1e80100-gcc.h b/include/dt-bindings/clock/qcom,x1e80100-gcc.h
+index d905804e6..c92958913 100644
+--- a/include/dt-bindings/clock/qcom,x1e80100-gcc.h
++++ b/include/dt-bindings/clock/qcom,x1e80100-gcc.h
+@@ -390,6 +390,7 @@
+ #define GCC_UFS_PHY_RX_SYMBOL_0_CLK_SRC				380
+ #define GCC_UFS_PHY_RX_SYMBOL_1_CLK_SRC				381
+ #define GCC_UFS_PHY_TX_SYMBOL_0_CLK_SRC				382
++#define GCC_TURING_CFG_AHB_CLK					383
+ 
+ /* GCC power domains */
+ #define GCC_PCIE_0_TUNNEL_GDSC					0
+-- 
+2.56.1
+

@@ -53,10 +53,14 @@
 #define RCG_CMD			0x0
 #define RCG_CFG			0x4
 #define RCG_CMD_UPDATE		BIT(0)
+#define RCG_CMD_ROOT_EN		BIT(1)
+#define CBCR_BIT22		BIT(22)
+#define CDSP_Q6SS_CC_OFF_A004	0xa004
 
 struct q6sscc_desc {
 	u32 core_rcg;		/* core RCG offset */
 	u32 core_rcg_cfg;	/* PLL main output, divide by 1 */
+	bool gate_on_unprepare;
 };
 
 struct q6sscc {
@@ -108,14 +112,6 @@ static int q6sscc_pll_prepare(struct clk_hw *hw)
 	val = readl(base + PLL_L_VAL) & ~PLL_L_VAL_CAL_L;
 	writel(val | FIELD_PREP(PLL_L_VAL_CAL_L, Q6_PLL_CAL_L), base + PLL_L_VAL);
 
-	return 0;
-}
-
-static int q6sscc_pll_enable(struct clk_hw *hw)
-{
-	struct q6sscc *cc = container_of(hw, struct q6sscc, pll);
-	void __iomem *base = cc->base;
-
 	writel(PLL_OPMODE_RUN, base + PLL_OPMODE);
 	writel(readl(base + PLL_MODE) | PLL_MODE_RESET_N, base + PLL_MODE);
 	writel(readl(base + PLL_MODE) | PLL_MODE_OUTCTRL, base + PLL_MODE);
@@ -126,12 +122,12 @@ static int q6sscc_pll_enable(struct clk_hw *hw)
 }
 
 /* The subsystem reset on DSP stop turns the PLL off; the block may be unpowered by then */
-static void q6sscc_pll_disable(struct clk_hw *hw)
+static void q6sscc_pll_unprepare(struct clk_hw *hw)
 {
 	container_of(hw, struct q6sscc, pll)->pll_on = false;
 }
 
-static int q6sscc_pll_is_enabled(struct clk_hw *hw)
+static int q6sscc_pll_is_prepared(struct clk_hw *hw)
 {
 	return container_of(hw, struct q6sscc, pll)->pll_on;
 }
@@ -143,14 +139,13 @@ static unsigned long q6sscc_pll_recalc_rate(struct clk_hw *hw, unsigned long par
 
 static const struct clk_ops q6sscc_pll_ops = {
 	.prepare = q6sscc_pll_prepare,
-	.enable = q6sscc_pll_enable,
-	.disable = q6sscc_pll_disable,
-	.is_enabled = q6sscc_pll_is_enabled,
+	.unprepare = q6sscc_pll_unprepare,
+	.is_prepared = q6sscc_pll_is_prepared,
 	.recalc_rate = q6sscc_pll_recalc_rate,
 };
 
 /* Core RCG: switch to the PLL main output at divide by 1 */
-static int q6sscc_core_enable(struct clk_hw *hw)
+static int q6sscc_core_prepare(struct clk_hw *hw)
 {
 	struct q6sscc *cc = container_of(hw, struct q6sscc, core);
 	void __iomem *rcg = cc->base + cc->desc->core_rcg;
@@ -159,19 +154,36 @@ static int q6sscc_core_enable(struct clk_hw *hw)
 
 	writel(cc->desc->core_rcg_cfg, rcg + RCG_CFG);
 	writel(readl(rcg + RCG_CMD) | RCG_CMD_UPDATE, rcg + RCG_CMD);
-	ret = readl_poll_timeout_atomic(rcg + RCG_CMD, val, !(val & RCG_CMD_UPDATE), 1, 100000);
+	ret = readl_poll_timeout(rcg + RCG_CMD, val, !(val & RCG_CMD_UPDATE), 1, 100000);
 	if (!ret)
 		cc->core_on = true;
 
 	return ret;
 }
 
-static void q6sscc_core_disable(struct clk_hw *hw)
+static void q6sscc_core_unprepare(struct clk_hw *hw)
 {
-	container_of(hw, struct q6sscc, core)->core_on = false;
+	static const u32 bit22_branches[] = {
+		0x8060, 0x8080, 0x80a0, 0x80c0, 0x8100, 0x81c8, 0x8040,
+	};
+	struct q6sscc *cc = container_of(hw, struct q6sscc, core);
+	void __iomem *base = cc->base;
+	int i;
+
+	if (cc->desc->gate_on_unprepare) {
+		writel(readl(base + CDSP_Q6SS_CC_OFF_A004) | 0xff,
+		       base + CDSP_Q6SS_CC_OFF_A004);
+		writel(readl(base + cc->desc->core_rcg + RCG_CMD) & ~RCG_CMD_ROOT_EN,
+		       base + cc->desc->core_rcg + RCG_CMD);
+		for (i = 0; i < ARRAY_SIZE(bit22_branches); i++)
+			writel(readl(base + bit22_branches[i]) | CBCR_BIT22,
+			       base + bit22_branches[i]);
+	}
+
+	cc->core_on = false;
 }
 
-static int q6sscc_core_is_enabled(struct clk_hw *hw)
+static int q6sscc_core_is_prepared(struct clk_hw *hw)
 {
 	return container_of(hw, struct q6sscc, core)->core_on;
 }
@@ -182,9 +194,9 @@ static unsigned long q6sscc_core_recalc_rate(struct clk_hw *hw, unsigned long pa
 }
 
 static const struct clk_ops q6sscc_core_ops = {
-	.enable = q6sscc_core_enable,
-	.disable = q6sscc_core_disable,
-	.is_enabled = q6sscc_core_is_enabled,
+	.prepare = q6sscc_core_prepare,
+	.unprepare = q6sscc_core_unprepare,
+	.is_prepared = q6sscc_core_is_prepared,
 	.recalc_rate = q6sscc_core_recalc_rate,
 };
 
@@ -252,6 +264,7 @@ static const struct q6sscc_desc adsp_q6sscc_desc = {
 static const struct q6sscc_desc cdsp_q6sscc_desc = {
 	.core_rcg = 0x8020,
 	.core_rcg_cfg = 0x100201,	/* same, under hardware clock control */
+	.gate_on_unprepare = true,
 };
 
 static const struct of_device_id q6sscc_match[] = {

@@ -4,25 +4,23 @@
 
 # X1E ADSP/CDSP at EL2: clock-provider variant
 
-The same series as the top-level folder of this repo, plus five patches (13–17) that
-move the Q6 core PLL and core RCG out of the remoteproc driver into a clock provider in
-`drivers/clk/qcom`. Which of the two goes upstream is for the maintainers to decide; this
-folder exists so both are ready.
+The same series as the top-level folder of this repo, plus five patches (16–20) that
+move the Q6 core PLL, core RCG, and CDSP Q6SS branch gating out of the remoteproc driver
+into a clock provider in `drivers/clk/qcom`. Which of the two goes upstream is for the
+maintainers to decide; this folder exists so both are ready.
 
-Patches 1–12 are identical to `../patches`. Read that README for how the
+Patches 1–15 are identical to `../patches`. Read that README for how the
 DSP start works, the bisection results and the register names.
 
-## Patches 13–17
+## Patches 16–20
 
-| # | What | Lines |
-|---|---|---|
-| 0013 | dt-bindings: clock: `qcom,x1e80100-{adsp,cdsp}-q6sscc` + ID header | +61 |
-| 0014 | dt-bindings: remoteproc: `core` clock for both DSPs | +6 −2 |
-| 0015 | clk: qcom: `q6sscc-x1e80100.c`, the Q6 core clock controller | +284 |
-| 0016 | remoteproc: qcom_q6v5_adsp: take the Q6 core clock from q6sscc | +29 −70 |
-| 0017 | DT: the two clock controllers (disabled in hamoa, enabled in x1-el2) | +32 |
-
-The whole series: 17 patches, about +1864 −12 lines.
+| # | What |
+|---|---|
+| 0016 | dt-bindings: clock: `qcom,x1e80100-{adsp,cdsp}-q6sscc` + ID header |
+| 0017 | dt-bindings: remoteproc: replace `q6ss_cc` reg with `core` clock |
+| 0018 | clk: qcom: `q6sscc-x1e80100.c`, the Q6 core clock controller (`.prepare`/`.unprepare`) |
+| 0019 | remoteproc: qcom_q6v5_adsp: take the Q6 core clock from q6sscc |
+| 0020 | DT: the two clock controllers (disabled in hamoa, enabled in x1-el2) |
 
 Kernel config: `CONFIG_CLK_X1E80100_Q6SSCC=y` (or `=m`), plus `CONFIG_RESET_QCOM_PDC`
 and `CONFIG_QCOM_Q6V5_ADSP` as for the main folder.

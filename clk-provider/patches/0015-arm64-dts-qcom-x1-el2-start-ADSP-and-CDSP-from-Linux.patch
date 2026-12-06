@@ -1,0 +1,101 @@
+From ea51c9655e98405a040680e98ed5ac0e0ca7926d Mon Sep 17 00:00:00 2001
+From: Kirill Mitrofanov <kmitrqq@gmail.com>
+Date: Sun, 6 Dec 2026 16:54:36 +0300
+Subject: [PATCH 15/20] arm64: dts: qcom: x1-el2: start ADSP and CDSP from
+ Linux
+
+At EL2 there is no hypervisor to set the DSPs up around TZ PAS, so let
+qcom_q6v5_adsp start them itself. Describe the DSP MMIO regions via
+reg-names, unprotect GCC_TURING_CFG_AHB_CLK, enable the PDC and AOSS
+reset controllers, and give both DSPs their resets and halt registers.
+
+Assisted-by: Claude Opus 5.5
+Assisted-by: Antigravity
+---
+ arch/arm64/boot/dts/qcom/x1-el2.dtso | 55 +++++++++++++++++++++++++++-
+ 1 file changed, 54 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/x1-el2.dtso b/arch/arm64/boot/dts/qcom/x1-el2.dtso
+index d05ffb7c1..e058a0059 100644
+--- a/arch/arm64/boot/dts/qcom/x1-el2.dtso
++++ b/arch/arm64/boot/dts/qcom/x1-el2.dtso
+@@ -1,5 +1,9 @@
+ // SPDX-License-Identifier: BSD-3-Clause
++#include <dt-bindings/clock/qcom,rpmh.h>
++#include <dt-bindings/clock/qcom,x1e80100-gcc.h>
+ #include <dt-bindings/firmware/qcom,scm.h>
++#include <dt-bindings/reset/qcom,sdm845-aoss.h>
++#include <dt-bindings/reset/qcom,sdm845-pdc.h>
+ 
+ /*
+  * x1 specific modifications required to boot in EL2.
+@@ -63,16 +67,65 @@ &pcie6a {
+ 	iommu-map = <0 &pcie_smmu 0x60000 0x10000>;
+ };
+ 
++&gcc {
++	protected-clocks = <>;
++};
++
+ &pcie_smmu {
+ 	status = "okay";
+ };
+ 
+ &remoteproc_adsp {
+-	iommus = <&apps_smmu 0x1000 0x80>;
++	/*
++	 * Started by qcom_q6v5_adsp without TZ PAS. No iommus: the ADSP streams stay in
++	 * bypass as with the hypervisor; a Linux domain with only the carveouts mapped
++	 * makes the ADSP fault on its peripheral accesses.
++	 */
++	compatible = "qcom,x1e80100-adsp-pil";
++	reg = <0x0 0x06800000 0x0 0x10000>,
++	      <0x0 0x06840000 0x0 0x10000>,
++	      <0x0 0x07250000 0x0 0x1000>,
++	      <0x0 0x0726a000 0x0 0x1000>,
++	      <0x0 0x07e00000 0x0 0x10000>,
++	      <0x0 0x07b00000 0x0 0x30000>,
++	      <0x0 0x06e00000 0x0 0x30000>,
++	      <0x0 0x06bc0000 0x0 0x2000>,
++	      <0x0 0x06900000 0x0 0x20000>,
++	      <0x0 0x07a01000 0x0 0x1000>,
++	      <0x0 0x0ef01000 0x0 0x1000>;
++	reg-names = "qdsp6ss", "q6ss_cc", "lpass_mcc", "lpass_tcm", "lpass_core_gdsc",
++		    "lpass_core_cc", "lpass_aon_cc", "lpass_audio_pll",
++		    "lpass_lpmla", "ssc_scc", "lpass_host_link";
++	resets = <&pdc_reset PDC_AUDIO_SYNC_RESET>,
++		 <&aoss_reset AOSS_CC_LPASS_RESTART>;
++	reset-names = "pdc_sync", "restart";
++	qcom,halt-regs = <&tcsr_halt 0x2000>;
+ };
+ 
+ &remoteproc_cdsp {
++	/* Started by qcom_q6v5_adsp without TZ PAS */
++	compatible = "qcom,x1e80100-cdsp-pil";
++	reg = <0x0 0x32300000 0x0 0x10000>,
++	      <0x0 0x32340000 0x0 0x10000>,
++	      <0x0 0x32000000 0x0 0x20000>,
++	      <0x0 0x32350000 0x0 0x1000>;
++	reg-names = "qdsp6ss", "q6ss_cc", "turing_cc", "acd_mnd";
++	clocks = <&rpmhcc RPMH_CXO_CLK>,
++		 <&gcc GCC_TURING_CFG_AHB_CLK>;
++	clock-names = "xo", "cfg_ahb";
+ 	iommus = <&apps_smmu 0x0c00 0x0>;
++	resets = <&pdc_reset PDC_COMPUTE_SYNC_RESET>,
++		 <&aoss_reset AOSS_CC_TURING_RESTART>;
++	reset-names = "pdc_sync", "restart";
++	qcom,halt-regs = <&tcsr_halt 0x14000>;
++};
++
++&pdc_reset {
++	status = "okay";
++};
++
++&aoss_reset {
++	status = "okay";
+ };
+ 
+ /*
+-- 
+2.56.1
+

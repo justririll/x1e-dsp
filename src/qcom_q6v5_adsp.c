@@ -6,8 +6,8 @@
 
 #include <linux/of_address.h>
 #include <linux/firmware/qcom/qcom_pas.h>
+#include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/elf.h>
-#include <linux/arm-smccc.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
@@ -106,6 +106,8 @@ struct qcom_adsp {
 	struct qcom_q6v5 q6v5;
 
 	struct clk *xo;
+	struct clk *cfg_ahb_clk;	/* X1E CDSP: GCC Turing CFG AHB clock */
+	bool cfg_ahb_clk_on;
 
 	int num_clks;
 	struct clk_bulk_data *clks;
@@ -141,10 +143,11 @@ struct qcom_adsp {
 
 	int (*shutdown)(struct qcom_adsp *adsp);
 
-	/* X1E80100, see qcom_q6v5_adsp_x1e.h */
+	/* X1E80100 EL2 state */
 	const struct x1e_dsp_data *x1e;
-	const struct firmware *firmware;
-	const struct firmware *dtb_firmware;
+	u64 entry;
+	u64 dtb_entry;
+	u32 dtb_size;
 	const char *dtb_firmware_name;
 	phys_addr_t dtb_mem_phys;
 	phys_addr_t dtb_mem_reloc;
@@ -609,35 +612,41 @@ static int x1e_extra_resource(int i, struct resource *res)
 	return ret;
 }
 
-static void x1e_map_extra(struct qcom_adsp *pas, struct rproc *rproc, bool map)
+static int x1e_map_extra(struct qcom_adsp *pas, struct rproc *rproc, bool map)
 {
 	struct resource res;
 	int i, ret;
 
 	if (!x1e_has_domain(rproc))
-		return;
+		return 0;
 	for (i = 0; i < ARRAY_SIZE(pas_extra_regions); i++) {
 		if (map == !!(pas->extra_mapped & BIT(i)))
 			continue;
-		if (x1e_extra_resource(i, &res)) {
-			if (map)
-				dev_warn(&rproc->dev, "no %s region to map for the DSP\n",
-					 pas_extra_regions[i]);
+		ret = x1e_extra_resource(i, &res);
+		if (ret) {
+			if (map) {
+				dev_err(&rproc->dev, "no %s region to map for the DSP: %d\n",
+					pas_extra_regions[i], ret);
+				return ret;
+			}
 			continue;
 		}
 		if (map) {
 			ret = iommu_map(rproc->domain, res.start, res.start, resource_size(&res),
 					IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
-			if (ret)
-				dev_warn(&rproc->dev, "failed to map %s %pR: %d\n",
-					 pas_extra_regions[i], &res, ret);
-			else
-				pas->extra_mapped |= BIT(i);
+			if (ret) {
+				dev_err(&rproc->dev, "failed to map %s %pR: %d\n",
+					pas_extra_regions[i], &res, ret);
+				return ret;
+			}
+			pas->extra_mapped |= BIT(i);
 		} else {
 			iommu_unmap(rproc->domain, res.start, resource_size(&res));
 			pas->extra_mapped &= ~BIT(i);
 		}
 	}
+
+	return 0;
 }
 
 /*
@@ -761,13 +770,17 @@ static const struct { u64 pa; u64 size; u32 perm; } qhee_cdsp_map[] = {
 
 static_assert(ARRAY_SIZE(qhee_cdsp_map) <= QHEE_CDSP_MAP_MAX);
 
-static void x1e_map_qhee(struct qcom_adsp *pas, struct rproc *rproc)
+static int x1e_map_qhee(struct qcom_adsp *pas, struct rproc *rproc)
 {
-	int i, ret, fails = 0;
+	int i, ret;
 
 	if (!x1e_has_domain(rproc))
-		return;
-	x1e_map_extra(pas, rproc, true);	/* SMEM + cmd-db as normal memory */
+		return 0;
+
+	ret = x1e_map_extra(pas, rproc, true);	/* SMEM + cmd-db as normal memory */
+	if (ret)
+		return ret;
+
 	for (i = 0; i < ARRAY_SIZE(qhee_cdsp_map); i++) {
 		int prot = IOMMU_MMIO;
 
@@ -780,16 +793,14 @@ static void x1e_map_qhee(struct qcom_adsp *pas, struct rproc *rproc)
 		ret = iommu_map(rproc->domain, qhee_cdsp_map[i].pa, qhee_cdsp_map[i].pa,
 				qhee_cdsp_map[i].size, prot, GFP_KERNEL);
 		if (ret) {
-			fails++;
-			dev_warn(&rproc->dev, "qhee map %llx+%llx: %d\n",
-				 qhee_cdsp_map[i].pa, qhee_cdsp_map[i].size, ret);
-		} else {
-			set_bit(i, pas->qhee_mapped);
+			dev_err(&rproc->dev, "qhee map %llx+%llx: %d\n",
+				qhee_cdsp_map[i].pa, qhee_cdsp_map[i].size, ret);
+			return ret;
 		}
+		set_bit(i, pas->qhee_mapped);
 	}
-	if (fails)
-		dev_warn(&rproc->dev, "%d of %zu CDSP apertures not mapped\n", fails,
-			 ARRAY_SIZE(qhee_cdsp_map));
+
+	return 0;
 }
 
 /* Undo x1e_map_qhee() */
@@ -818,15 +829,13 @@ static void x1e_unmap_qhee(struct qcom_adsp *pas, struct rproc *rproc)
  * whose name is not.
  */
 
-/* Register blocks touched by the sequences, mapped once at probe */
+/* Register blocks touched by the sequences, mapped from DT at probe */
 enum x1e_blk {
 	X1E_QDSP6SS,		/* QDSP6 subsystem (the DT reg): EVB, boot FSM, DTB descriptor */
 	X1E_Q6SS_CC,		/* Q6 core clock controller: PLL, core RCG and branches */
-	X1E_TCSR_SOC,		/* TCSR SoC hardware version */
 	/* CDSP only */
 	X1E_TURING_CC,
 	X1E_ACD_MND,
-	X1E_GCC_TURING,
 	/* ADSP only */
 	X1E_LPASS_MCC,
 	X1E_LPASS_TCM,
@@ -841,11 +850,6 @@ enum x1e_blk {
 };
 
 static_assert(X1E_NR_BLK <= X1E_NR_BLK_MAX);
-
-struct x1e_blk_desc {
-	phys_addr_t base;
-	size_t size;
-};
 
 /* QDSP6SS, besides RST_EVB_REG, RET_CFG_REG, CORE_START_REG, BOOT_CMD_REG, BOOT_STATUS_REG */
 #define QDSP6SS_DTB_ENTRY_LO		0x60
@@ -885,7 +889,7 @@ struct x1e_blk_desc {
 /* Q6 core RCG and branches, offsets in the Q6SS clock controller */
 #define RCG_CMD				0x0
 #define RCG_CFG				0x4
-#define RCG_CMD_UPDATE			BIT(0)
+#define RCG_CMD_UPDATE			BIT(0)	/* also for LPASS_CORE_CMD_RCGR */
 #define RCG_CMD_ROOT_EN			BIT(1)
 #define CDSP_CORE_CBCR			0x8040
 #define CDSP_Q6SS_CC_OFF_A004		0xa004
@@ -901,13 +905,12 @@ struct x1e_blk_desc {
 #define HALT_PWR_ON			0x0c
 #define HALT_OFF_14			0x14
 
-/* TURING_CC, ACD_MND and the GCC Turing branch (CDSP stop) */
+/* TURING_CC and ACD_MND (CDSP stop) */
 #define TURING_CC_OFF_8410		0x8410
 #define TURING_CC_OFF_8414		0x8414
 #define TURING_CC_OFF_8418		0x8418
 #define TURING_CC_OFF_18034		0x18034
 #define ACD_MND_OFF_3C			0x3c
-#define GCC_TURING_CFG_AHB_CBCR		0x8
 
 /* LPASS (ADSP) */
 #define LPASS_MCC_RSC_WAIT_EVENT_OVRD_MASK	0x18
@@ -947,8 +950,6 @@ struct x1e_blk_desc {
 #define LPMLA_CORE_STATUS(n)		(0x1068 + 0x10000 * (n))
 #define SSC_SCC_OFF_4C			0x4c
 #define LPASS_HOST_LINK_CTL		0x0
-
-#define X1E_SOC_HW_VERSION		0x0
 
 static void __iomem *x1e_reg(struct qcom_adsp *pas, enum x1e_blk blk, u32 off)
 {
@@ -1060,6 +1061,27 @@ static int x1e_q6_pll_enable(struct qcom_adsp *pas)
 			100000);
 }
 
+static int x1e_cfg_ahb_clk_enable(struct qcom_adsp *pas)
+{
+	int ret;
+
+	if (!pas->cfg_ahb_clk || pas->cfg_ahb_clk_on)
+		return 0;
+
+	ret = clk_prepare_enable(pas->cfg_ahb_clk);
+	if (!ret)
+		pas->cfg_ahb_clk_on = true;
+
+	return ret;
+}
+
+static void x1e_cfg_ahb_clk_disable(struct qcom_adsp *pas)
+{
+	if (pas->cfg_ahb_clk && pas->cfg_ahb_clk_on)
+		clk_disable_unprepare(pas->cfg_ahb_clk);
+	pas->cfg_ahb_clk_on = false;
+}
+
 /* Boot address: the ELF entry point, the bits outside EVB_MASK stay as they are */
 static void x1e_set_evb(struct qcom_adsp *pas, u64 entry)
 {
@@ -1088,14 +1110,14 @@ static u64 x1e_entry(const struct firmware *fw, phys_addr_t phys, phys_addr_t re
 }
 
 /* Size of the loaded DTB image, as the DSP reads it from the descriptor */
-static int x1e_dtb_size(struct qcom_adsp *pas, u32 *size)
+static int x1e_dtb_size(struct qcom_adsp *pas, const struct firmware *fw, u32 *size)
 {
-	const struct firmware *fw = pas->dtb_firmware;
 	const struct elf32_hdr *ehdr = (const struct elf32_hdr *)fw->data;
 	u64 low = U64_MAX, high = 0;
 	int i;
 
-	if (ehdr->e_phentsize != sizeof(struct elf32_phdr) ||
+	if (fw->size < sizeof(*ehdr) ||
+	    ehdr->e_phentsize != sizeof(struct elf32_phdr) ||
 	    (u64)ehdr->e_phoff + (u64)ehdr->e_phnum * ehdr->e_phentsize > fw->size)
 		return -EINVAL;
 
@@ -1152,25 +1174,14 @@ static int x1e_dtb_identity(struct qcom_adsp *pas)
  * The DTB image descriptor; a reset clears it. Without it the DSP still boots,
  * but runs without the configuration from its DTB image.
  */
-static int x1e_write_dtb_desc(struct qcom_adsp *pas)
+static void x1e_write_dtb_desc(struct qcom_adsp *pas)
 {
-	u64 dtb_entry;
-	u32 dtb_size;
-	int ret;
-
-	ret = x1e_dtb_size(pas, &dtb_size);
-	if (ret)
-		return ret;
-
-	dtb_entry = x1e_entry(pas->dtb_firmware, pas->dtb_mem_phys, pas->dtb_mem_reloc);
-	x1e_wr(pas, X1E_QDSP6SS, QDSP6SS_DTB_ENTRY_LO, lower_32_bits(dtb_entry));
-	x1e_wr(pas, X1E_QDSP6SS, QDSP6SS_DTB_ENTRY_HI, upper_32_bits(dtb_entry));
+	x1e_wr(pas, X1E_QDSP6SS, QDSP6SS_DTB_ENTRY_LO, lower_32_bits(pas->dtb_entry));
+	x1e_wr(pas, X1E_QDSP6SS, QDSP6SS_DTB_ENTRY_HI, upper_32_bits(pas->dtb_entry));
 	x1e_wr(pas, X1E_QDSP6SS, QDSP6SS_DTB_CHIP_ID, pas->dtb_chip_id);
 	x1e_wr(pas, X1E_QDSP6SS, QDSP6SS_DTB_CHIP_VERSION, pas->dtb_chip_version);
 	x1e_wr(pas, X1E_QDSP6SS, QDSP6SS_DTB_PLATFORM_INFO, pas->dtb_platform_info);
-	x1e_wr(pas, X1E_QDSP6SS, QDSP6SS_DTB_SIZE, dtb_size);
-
-	return 0;
+	x1e_wr(pas, X1E_QDSP6SS, QDSP6SS_DTB_SIZE, pas->dtb_size);
 }
 
 static int x1e_adsp_bringup(struct qcom_adsp *pas)
@@ -1193,11 +1204,8 @@ static int x1e_adsp_bringup(struct qcom_adsp *pas)
 	if (ret)
 		return ret;
 
-	ret = x1e_write_dtb_desc(pas);
-	if (ret)
-		return ret;
-
-	x1e_set_evb(pas, x1e_entry(pas->firmware, pas->mem_phys, pas->mem_reloc));
+	x1e_write_dtb_desc(pas);
+	x1e_set_evb(pas, pas->entry);
 	x1e_wr(pas, X1E_QDSP6SS, RET_CFG_REG, 0);
 	x1e_rmw(pas, X1E_QDSP6SS, CORE_START_REG, 0, LPASS_BOOT_CORE_START);
 	x1e_boot_cmd(pas);
@@ -1207,17 +1215,14 @@ static int x1e_adsp_bringup(struct qcom_adsp *pas)
 
 static int x1e_cdsp_bringup(struct qcom_adsp *pas)
 {
-	u32 hw = x1e_rd(pas, X1E_TCSR_SOC, X1E_SOC_HW_VERSION);
 	int ret;
 
-	if ((hw >> 28) != 0xa || (((hw >> 16) & 0xfff) != 0x9 && ((hw >> 16) & 0xfff) != 0x16))
-		return -ENODEV;
-
-	ret = x1e_write_dtb_desc(pas);
+	ret = x1e_cfg_ahb_clk_enable(pas);
 	if (ret)
 		return ret;
 
-	x1e_set_evb(pas, x1e_entry(pas->firmware, pas->mem_phys, pas->mem_reloc));
+	x1e_write_dtb_desc(pas);
+	x1e_set_evb(pas, pas->entry);
 	x1e_wr(pas, X1E_QDSP6SS, RET_CFG_REG, 0);
 	x1e_boot_cmd(pas);
 
@@ -1242,7 +1247,7 @@ static int x1e_cdsp_shutdown(struct qcom_adsp *pas)
 		return ret;
 	x1e_rmw(pas, X1E_TURING_CC, TURING_CC_OFF_18034, 0, BIT(0));
 	x1e_rmw(pas, X1E_QDSP6SS, RET_CFG_REG, 0, RET_CFG_RESET_RETENTION);
-	x1e_rmw(pas, X1E_GCC_TURING, GCC_TURING_CFG_AHB_CBCR, CBCR_CLK_ENABLE, 0);
+	x1e_cfg_ahb_clk_disable(pas);
 
 	/* Like QHEE: halt the NSP NoC port only if it is up and not idle yet */
 	if ((x1e_halt_rd(pas, HALT_PWR_ON) & 1) &&
@@ -1254,23 +1259,24 @@ static int x1e_cdsp_shutdown(struct qcom_adsp *pas)
 	}
 
 	/* Gate the core clocks */
-	ret = x1e_branch_enable(pas, X1E_GCC_TURING, GCC_TURING_CFG_AHB_CBCR);
-	if (ret)
-		return ret;
+	ret = x1e_cfg_ahb_clk_enable(pas);
+	if (ret) {
+		dev_warn(pas->dev, "GCC Turing CFG AHB clock did not enable: %d\n", ret);
+		goto reset;
+	}
 	x1e_rmw(pas, X1E_ACD_MND, ACD_MND_OFF_3C, BIT(0), 0);
 	x1e_rmw(pas, X1E_Q6SS_CC, CDSP_Q6SS_CC_OFF_A004, 0, 0xff);
 	x1e_rmw(pas, X1E_Q6SS_CC, pas->x1e->core_rcg + RCG_CMD, RCG_CMD_ROOT_EN, 0);
 	for (i = 0; i < ARRAY_SIZE(bit22_branches); i++)
 		x1e_rmw(pas, X1E_Q6SS_CC, bit22_branches[i], 0, CBCR_BIT22);
 	x1e_rmw(pas, X1E_TURING_CC, TURING_CC_OFF_8410, 0, CBCR_BIT22);
-	ret = x1e_poll(pas, X1E_TURING_CC, TURING_CC_OFF_8410, CBCR_CLK_OFF, CBCR_CLK_OFF, 1000);
-	if (ret)
-		return ret;
+	if (x1e_poll(pas, X1E_TURING_CC, TURING_CC_OFF_8410, CBCR_CLK_OFF, CBCR_CLK_OFF, 1000))
+		dev_warn(pas->dev, "TURING_CC 0x8410 did not gate\n");
 	x1e_rmw(pas, X1E_TURING_CC, TURING_CC_OFF_8414, 0, CBCR_BIT22);
-	ret = x1e_poll(pas, X1E_TURING_CC, TURING_CC_OFF_8414, CBCR_CLK_OFF, CBCR_CLK_OFF, 1000);
-	if (ret)
-		return ret;
+	if (x1e_poll(pas, X1E_TURING_CC, TURING_CC_OFF_8414, CBCR_CLK_OFF, CBCR_CLK_OFF, 1000))
+		dev_warn(pas->dev, "TURING_CC 0x8414 did not gate\n");
 
+reset:
 	/* As in qcom_adsp_shutdown(), with QHEE's longer wait before the release */
 	reset_control_assert(pas->pdc_sync_reset);
 	reset_control_assert(pas->restart);
@@ -1278,6 +1284,7 @@ static int x1e_cdsp_shutdown(struct qcom_adsp *pas)
 	usleep_range(10000, 11000);
 	reset_control_deassert(pas->pdc_sync_reset);
 	reset_control_deassert(pas->restart);
+	x1e_cfg_ahb_clk_disable(pas);
 
 	return 0;
 }
@@ -1303,14 +1310,12 @@ static void x1e_lpass_core_collapse(struct qcom_adsp *pas)
 
 static int x1e_adsp_shutdown(struct qcom_adsp *pas)
 {
-	struct arm_smccc_res res;
 	int ret, n;
 
-	/* QUP/GPI channel cleanup before the clock stop: SiP svc 4 cmd 5, one value argument (0) */
-	arm_smccc_smc(0xc2000405, 1, 0, 0, 0, 0, 0, 0, &res);
-	/* QHEE only logs a failure here and still runs the clock stop */
-	if (res.a0)
-		dev_warn(pas->dev, "BLSP cleanup SMC failed: %lx\n", res.a0);
+	/* QUP/GPI channel cleanup before the clock stop; QHEE logs a failure and carries on */
+	ret = qcom_scm_blsp_qup_cleanup(0);
+	if (ret)
+		dev_warn(pas->dev, "BLSP cleanup SCM failed: %d\n", ret);
 
 	/* LPASS core GDSC under hardware control: move the core RCG off its PLL and let go */
 	if (x1e_rd(pas, X1E_LPASS_CORE_GDSC, LPASS_CORE_HM_GDSCR) & BIT(31)) {
@@ -1382,10 +1387,8 @@ static int x1e_adsp_shutdown(struct qcom_adsp *pas)
 	if (!(x1e_rd(pas, X1E_LPASS_CORE_GDSC, LPASS_CORE_GDSC_STATUS) & BIT(0))) {
 		x1e_rmw(pas, X1E_LPASS_AON_CC, LPASS_AON_OFF_29020, BIT(0), 0);
 		x1e_rmw(pas, X1E_LPASS_AON_CC, LPASS_AON_OFF_29020, 0, BIT(3));
-		ret = x1e_poll(pas, X1E_LPASS_AON_CC, LPASS_AON_OFF_29020, BIT(31), BIT(31),
-			       100000);
-		if (ret)
-			return ret;
+		if (x1e_poll(pas, X1E_LPASS_AON_CC, LPASS_AON_OFF_29020, BIT(31), BIT(31), 100000))
+			dev_warn(pas->dev, "LPASS_AON 0x29020 did not settle\n");
 		x1e_rmw(pas, X1E_LPASS_AON_CC, LPASS_AON_OFF_29010, 0, BIT(2));
 		x1e_rmw(pas, X1E_LPASS_AON_CC, LPASS_AON_OFF_2900C, 0, BIT(2));
 		udelay(1);
@@ -1400,9 +1403,8 @@ static int x1e_adsp_shutdown(struct qcom_adsp *pas)
 				continue;
 			x1e_rmw(pas, X1E_LPASS_LPMLA, LPMLA_CORE_CTL(n), BIT(0), 0);
 			x1e_rmw(pas, X1E_LPASS_LPMLA, LPMLA_CORE_CTL(n), BIT(1), 0);
-			ret = x1e_poll(pas, X1E_LPASS_LPMLA, LPMLA_CORE_STATUS(n), 0x3, 0, 100000);
-			if (ret)
-				return ret;
+			if (x1e_poll(pas, X1E_LPASS_LPMLA, LPMLA_CORE_STATUS(n), 0x3, 0, 100000))
+				dev_warn(pas->dev, "LPMLA core %d did not stop\n", n);
 		}
 		x1e_lpass_core_collapse(pas);
 	}
@@ -1424,40 +1426,52 @@ static int x1e_adsp_shutdown(struct qcom_adsp *pas)
 	return 0;
 }
 
-static const struct x1e_blk_desc x1e_adsp_blks[X1E_NR_BLK] = {
-	[X1E_Q6SS_CC]		= { 0x06840000, 0x10000 },
-	[X1E_TCSR_SOC]		= { 0x01fc8000, 0x4 },
-	[X1E_LPASS_MCC]		= { 0x07250000, 0x1000 },
-	[X1E_LPASS_TCM]		= { 0x0726a000, 0x1000 },
-	[X1E_LPASS_CORE_GDSC]	= { 0x07e00000, 0x10000 },
-	[X1E_LPASS_CORE_CC]	= { 0x07b00000, 0x30000 },
-	[X1E_LPASS_AON_CC]	= { 0x06e00000, 0x30000 },
-	[X1E_LPASS_AUDIO_PLL]	= { 0x06bc0000, 0x2000 },
-	[X1E_LPASS_LPMLA]	= { 0x06900000, 0x20000 },
-	[X1E_SSC_SCC]		= { 0x07a01000, 0x1000 },
-	[X1E_LPASS_HOST_LINK]	= { 0x0ef01000, 0x1000 },
+static const char * const x1e_adsp_blk_names[X1E_NR_BLK] = {
+	[X1E_Q6SS_CC]		= "q6ss_cc",
+	[X1E_LPASS_MCC]		= "lpass_mcc",
+	[X1E_LPASS_TCM]		= "lpass_tcm",
+	[X1E_LPASS_CORE_GDSC]	= "lpass_core_gdsc",
+	[X1E_LPASS_CORE_CC]	= "lpass_core_cc",
+	[X1E_LPASS_AON_CC]	= "lpass_aon_cc",
+	[X1E_LPASS_AUDIO_PLL]	= "lpass_audio_pll",
+	[X1E_LPASS_LPMLA]	= "lpass_lpmla",
+	[X1E_SSC_SCC]		= "ssc_scc",
+	[X1E_LPASS_HOST_LINK]	= "lpass_host_link",
 };
 
-static const struct x1e_blk_desc x1e_cdsp_blks[X1E_NR_BLK] = {
-	[X1E_Q6SS_CC]		= { 0x32340000, 0x10000 },
-	[X1E_TCSR_SOC]		= { 0x01fc8000, 0x4 },
-	[X1E_TURING_CC]		= { 0x32000000, 0x20000 },
-	[X1E_ACD_MND]		= { 0x32350000, 0x1000 },
-	[X1E_GCC_TURING]	= { 0x00145000, 0x1000 },
+static const char * const x1e_cdsp_blk_names[X1E_NR_BLK] = {
+	[X1E_Q6SS_CC]		= "q6ss_cc",
+	[X1E_TURING_CC]		= "turing_cc",
+	[X1E_ACD_MND]		= "acd_mnd",
 };
 
-static int x1e_map_blocks(struct qcom_adsp *pas)
+static int x1e_map_blocks(struct qcom_adsp *pas, struct platform_device *pdev)
 {
-	const struct x1e_blk_desc *blks = pas->x1e->is_cdsp ? x1e_cdsp_blks : x1e_adsp_blks;
+	const char * const *names = pas->x1e->is_cdsp ? x1e_cdsp_blk_names : x1e_adsp_blk_names;
 	int i;
 
 	pas->x1e_base[X1E_QDSP6SS] = pas->qdsp6ss_base;
 	for (i = 0; i < X1E_NR_BLK; i++) {
-		if (!blks[i].size)
+		struct resource *res;
+
+		if (!names[i])
 			continue;
-		pas->x1e_base[i] = devm_ioremap(pas->dev, blks[i].base, blks[i].size);
-		if (!pas->x1e_base[i])
-			return -ENOMEM;
+
+		/* LPASS_MCC (0x07250000) is shared with lpass_tlmm */
+		if (i == X1E_LPASS_MCC) {
+			res = platform_get_resource_byname(pdev, IORESOURCE_MEM, names[i]);
+			if (!res)
+				return dev_err_probe(pas->dev, -EINVAL,
+						     "missing %s reg resource\n", names[i]);
+			pas->x1e_base[i] = devm_ioremap(pas->dev, res->start, resource_size(res));
+			if (!pas->x1e_base[i])
+				return -ENOMEM;
+		} else {
+			pas->x1e_base[i] = devm_platform_ioremap_resource_byname(pdev, names[i]);
+			if (IS_ERR(pas->x1e_base[i]))
+				return dev_err_probe(pas->dev, PTR_ERR(pas->x1e_base[i]),
+						     "failed to map %s\n", names[i]);
+		}
 	}
 
 	return 0;
@@ -1472,10 +1486,8 @@ static int x1e_map_blocks(struct qcom_adsp *pas)
 static int x1e_load(struct rproc *rproc, const struct firmware *fw)
 {
 	struct qcom_adsp *pas = rproc->priv;
+	const struct firmware *dtb_fw;
 	int ret;
-
-	/* The bring-up reads the ELF headers in ->start(); the core keeps fw until then */
-	pas->firmware = fw;
 
 	ret = qcom_mdt_load_no_init(pas->dev, fw, rproc->firmware,
 				    (__force void *)pas->mem_region, pas->mem_phys,
@@ -1483,31 +1495,27 @@ static int x1e_load(struct rproc *rproc, const struct firmware *fw)
 	if (ret)
 		return ret;
 
+	pas->entry = x1e_entry(fw, pas->mem_phys, pas->mem_reloc);
 	qcom_pil_info_store(pas->info_name, pas->mem_phys, pas->mem_size);
 
-	ret = request_firmware(&pas->dtb_firmware, pas->dtb_firmware_name, pas->dev);
+	ret = request_firmware(&dtb_fw, pas->dtb_firmware_name, pas->dev);
 	if (ret) {
 		dev_err(pas->dev, "request_firmware failed for %s: %d\n",
 			pas->dtb_firmware_name, ret);
 		return ret;
 	}
 
-	ret = qcom_mdt_load_no_init(pas->dev, pas->dtb_firmware, pas->dtb_firmware_name,
+	ret = qcom_mdt_load_no_init(pas->dev, dtb_fw, pas->dtb_firmware_name,
 				    (__force void *)pas->dtb_mem_region, pas->dtb_mem_phys,
 				    pas->dtb_mem_size, &pas->dtb_mem_reloc);
-	if (ret) {
-		release_firmware(pas->dtb_firmware);
-		pas->dtb_firmware = NULL;
+	if (!ret) {
+		ret = x1e_dtb_size(pas, dtb_fw, &pas->dtb_size);
+		if (!ret)
+			pas->dtb_entry = x1e_entry(dtb_fw, pas->dtb_mem_phys, pas->dtb_mem_reloc);
 	}
 
+	release_firmware(dtb_fw);
 	return ret;
-}
-
-static void x1e_release_fw(struct qcom_adsp *pas)
-{
-	release_firmware(pas->dtb_firmware);
-	pas->dtb_firmware = NULL;
-	pas->firmware = NULL;
 }
 
 /* X1E images carry no resource table; the carveouts are mapped in ->start() */
@@ -1538,7 +1546,7 @@ static int x1e_start(struct rproc *rproc)
 
 	ret = qcom_q6v5_prepare(&pas->q6v5);
 	if (ret)
-		goto release_fw;
+		return ret;
 
 	ret = clk_prepare_enable(pas->xo);
 	if (ret)
@@ -1550,38 +1558,47 @@ static int x1e_start(struct rproc *rproc)
 
 	ret = x1e_map_carveout(rproc, pas->dtb_mem_phys, pas->dtb_mem_size);
 	if (ret)
-		goto unmap;
+		goto disable_pds;
 	ret = x1e_map_carveout(rproc, pas->mem_phys, pas->mem_size);
 	if (ret)
-		goto unmap;
+		goto unmap_dtb;
 
 	if (cdsp) {
-		x1e_map_qhee(pas, rproc);
+		ret = x1e_map_qhee(pas, rproc);
+		if (ret)
+			goto unmap_all;
 		ret = x1e_cdsp_bringup(pas);
 	} else {
 		ret = x1e_adsp_bringup(pas);
 	}
 	if (ret)
-		goto unmap;
+		goto hw_stop;
 
 	ret = qcom_q6v5_wait_for_start(&pas->q6v5, msecs_to_jiffies(5000));
 	if (ret == -ETIMEDOUT) {
 		dev_err(pas->dev, "start timed out\n");
-		goto unmap;
+		goto hw_stop;
 	}
 
-	x1e_release_fw(pas);
 	return 0;
 
-unmap:
-	x1e_unmap_all(pas, rproc);
+hw_stop:
+	if (cdsp)
+		x1e_cdsp_shutdown(pas);
+	else
+		x1e_adsp_shutdown(pas);
+	x1e_cfg_ahb_clk_disable(pas);
+unmap_all:
+	x1e_unmap_qhee(pas, rproc);
+	x1e_unmap_carveout(rproc, pas->mem_phys, pas->mem_size);
+unmap_dtb:
+	x1e_unmap_carveout(rproc, pas->dtb_mem_phys, pas->dtb_mem_size);
+disable_pds:
 	qcom_rproc_pds_disable(pas);
 disable_xo:
 	clk_disable_unprepare(pas->xo);
 disable_irqs:
 	qcom_q6v5_unprepare(&pas->q6v5);
-release_fw:
-	x1e_release_fw(pas);
 	return ret;
 }
 
@@ -1616,6 +1633,7 @@ static int x1e_stop(struct rproc *rproc)
 	if (ret)
 		dev_err(pas->dev, "hardware stop failed: %d\n", ret);
 
+	x1e_cfg_ahb_clk_disable(pas);
 	x1e_unmap_all(pas, rproc);
 
 	handover = qcom_q6v5_unprepare(&pas->q6v5);
@@ -1648,8 +1666,13 @@ static int x1e_stop_fw_instance(struct qcom_adsp *pas)
 	ret = qcom_pas_shutdown(d->pas_id);
 	if (ret && d->lite_pas_id)
 		ret = qcom_pas_shutdown(d->lite_pas_id);
-	if (ret)
+	if (ret) {
+		if (!left) {
+			dev_info(pas->dev, "no UEFI-started ADSP instance to stop (%d)\n", ret);
+			return 0;
+		}
 		return ret;
+	}
 
 	ret = x1e_hw_stop(pas);
 	if (ret)
@@ -1672,7 +1695,7 @@ static const struct rproc_ops x1e_ops = {
 };
 
 /* Probe part specific to X1E: DTB carveout and DTB firmware name */
-static int x1e_probe(struct qcom_adsp *pas)
+static int x1e_probe(struct qcom_adsp *pas, struct platform_device *pdev)
 {
 	struct device_node *np = pas->dev->of_node;
 	struct resource res;
@@ -1689,9 +1712,16 @@ static int x1e_probe(struct qcom_adsp *pas)
 	if (IS_ERR(pas->dtb_mem_region))
 		return PTR_ERR(pas->dtb_mem_region);
 
-	ret = x1e_map_blocks(pas);
+	ret = x1e_map_blocks(pas, pdev);
 	if (ret)
 		return ret;
+
+	if (pas->x1e->is_cdsp) {
+		pas->cfg_ahb_clk = devm_clk_get(pas->dev, "cfg_ahb");
+		if (IS_ERR(pas->cfg_ahb_clk))
+			return dev_err_probe(pas->dev, PTR_ERR(pas->cfg_ahb_clk),
+					     "no cfg_ahb clock\n");
+	}
 
 	pas->dtb_firmware_name = pas->x1e->dtb_firmware_name;
 	ret = of_property_read_string_index(np, "firmware-name", 1, &pas->dtb_firmware_name);
@@ -1761,15 +1791,19 @@ static int adsp_init_mmio(struct qcom_adsp *adsp,
 		return PTR_ERR(adsp->qdsp6ss_base);
 	}
 
-	efuse_region = platform_get_resource(pdev, IORESOURCE_MEM, 1);
-	if (!efuse_region) {
+	if (adsp->x1e) {
 		adsp->lpass_efuse = NULL;
-		dev_dbg(adsp->dev, "failed to get efuse memory region\n");
 	} else {
-		adsp->lpass_efuse = devm_ioremap_resource(&pdev->dev, efuse_region);
-		if (IS_ERR(adsp->lpass_efuse)) {
-			dev_err(adsp->dev, "failed to map efuse registers\n");
-			return PTR_ERR(adsp->lpass_efuse);
+		efuse_region = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+		if (!efuse_region) {
+			adsp->lpass_efuse = NULL;
+			dev_dbg(adsp->dev, "failed to get efuse memory region\n");
+		} else {
+			adsp->lpass_efuse = devm_ioremap_resource(&pdev->dev, efuse_region);
+			if (IS_ERR(adsp->lpass_efuse)) {
+				dev_err(adsp->dev, "failed to map efuse registers\n");
+				return PTR_ERR(adsp->lpass_efuse);
+			}
 		}
 	}
 	syscon = of_parse_phandle(pdev->dev.of_node, "qcom,halt-regs", 0);
@@ -1859,7 +1893,7 @@ static int adsp_probe(struct platform_device *pdev)
 	adsp->dev = &pdev->dev;
 	adsp->rproc = rproc;
 	adsp->info_name = desc->sysmon_name;
-	adsp->has_iommu = desc->has_iommu;
+	adsp->has_iommu = rproc->has_iommu;
 	adsp->x1e = desc->x1e;
 
 	platform_set_drvdata(pdev, adsp);
@@ -1891,7 +1925,7 @@ static int adsp_probe(struct platform_device *pdev)
 		goto disable_pm;
 
 	if (desc->x1e) {
-		ret = x1e_probe(adsp);
+		ret = x1e_probe(adsp, pdev);
 		if (ret)
 			goto disable_pm;
 	}

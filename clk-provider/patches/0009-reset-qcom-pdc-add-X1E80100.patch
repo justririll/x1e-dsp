@@ -1,0 +1,87 @@
+From 266f2fdbb04e014f2b01338fbabeb7f3ec576716 Mon Sep 17 00:00:00 2001
+From: Kirill Mitrofanov <kmitrqq@gmail.com>
+Date: Sun, 6 Dec 2026 16:53:31 +0300
+Subject: [PATCH 09/20] reset: qcom: pdc: add X1E80100
+
+X1E80100 keeps the PDC sync reset at the same offset as SC7280, but the
+compute (CDSP) reset is bit 7 there. Only the audio and compute resets
+are known; guard unpopulated entries in the sparse table with valid_mask
+so unknown reset IDs return -EINVAL instead of toggling bit 0.
+
+Assisted-by: Claude Opus 5.5
+Assisted-by: Antigravity
+---
+ drivers/reset/reset-qcom-pdc.c | 29 +++++++++++++++++++++++++++--
+ 1 file changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/reset/reset-qcom-pdc.c b/drivers/reset/reset-qcom-pdc.c
+index ae2b5aba7..04937dd0d 100644
+--- a/drivers/reset/reset-qcom-pdc.c
++++ b/drivers/reset/reset-qcom-pdc.c
+@@ -22,6 +22,7 @@ struct qcom_pdc_reset_desc {
+ 	const struct qcom_pdc_reset_map *resets;
+ 	size_t num_resets;
+ 	unsigned int offset;
++	u32 valid_mask;
+ };
+ 
+ struct qcom_pdc_reset_data {
+@@ -78,6 +79,19 @@ static const struct qcom_pdc_reset_desc sc7280_pdc_reset_desc = {
+ 	.offset = RPMH_SC7280_PDC_SYNC_RESET,
+ };
+ 
++/* Only the DSP resets are known on X1E80100; compute moved to bit 7 */
++static const struct qcom_pdc_reset_map x1e80100_pdc_resets[] = {
++	[PDC_AUDIO_SYNC_RESET] = {2},
++	[PDC_COMPUTE_SYNC_RESET] = {7},
++};
++
++static const struct qcom_pdc_reset_desc x1e80100_pdc_reset_desc = {
++	.resets = x1e80100_pdc_resets,
++	.num_resets = ARRAY_SIZE(x1e80100_pdc_resets),
++	.offset = RPMH_SC7280_PDC_SYNC_RESET,
++	.valid_mask = BIT(PDC_AUDIO_SYNC_RESET) | BIT(PDC_COMPUTE_SYNC_RESET),
++};
++
+ static inline struct qcom_pdc_reset_data *to_qcom_pdc_reset_data(
+ 				struct reset_controller_dev *rcdev)
+ {
+@@ -88,7 +102,12 @@ static int qcom_pdc_control_assert(struct reset_controller_dev *rcdev,
+ 					unsigned long idx)
+ {
+ 	struct qcom_pdc_reset_data *data = to_qcom_pdc_reset_data(rcdev);
+-	u32 mask = BIT(data->desc->resets[idx].bit);
++	u32 mask;
++
++	if (data->desc->valid_mask && !(data->desc->valid_mask & BIT(idx)))
++		return -EINVAL;
++
++	mask = BIT(data->desc->resets[idx].bit);
+ 
+ 	return regmap_update_bits(data->regmap, data->desc->offset, mask, mask);
+ }
+@@ -97,7 +116,12 @@ static int qcom_pdc_control_deassert(struct reset_controller_dev *rcdev,
+ 					unsigned long idx)
+ {
+ 	struct qcom_pdc_reset_data *data = to_qcom_pdc_reset_data(rcdev);
+-	u32 mask = BIT(data->desc->resets[idx].bit);
++	u32 mask;
++
++	if (data->desc->valid_mask && !(data->desc->valid_mask & BIT(idx)))
++		return -EINVAL;
++
++	mask = BIT(data->desc->resets[idx].bit);
+ 
+ 	return regmap_update_bits(data->regmap, data->desc->offset, mask, 0);
+ }
+@@ -144,6 +168,7 @@ static int qcom_pdc_reset_probe(struct platform_device *pdev)
+ static const struct of_device_id qcom_pdc_reset_of_match[] = {
+ 	{ .compatible = "qcom,sc7280-pdc-global", .data = &sc7280_pdc_reset_desc },
+ 	{ .compatible = "qcom,sdm845-pdc-global", .data = &sdm845_pdc_reset_desc },
++	{ .compatible = "qcom,x1e80100-pdc-global", .data = &x1e80100_pdc_reset_desc },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(of, qcom_pdc_reset_of_match);
+-- 
+2.56.1
+

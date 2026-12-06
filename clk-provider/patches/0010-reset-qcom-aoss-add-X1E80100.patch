@@ -1,7 +1,7 @@
-From dd285a995755a3a357ea854de3c7bccf866b5d2b Mon Sep 17 00:00:00 2001
+From 783194631f7045f108ca8099d36cf81ff1f5dc70 Mon Sep 17 00:00:00 2001
 From: Kirill Mitrofanov <kmitrqq@gmail.com>
 Date: Sun, 18 Oct 2026 12:29:53 +0300
-Subject: [PATCH 09/12] reset: qcom: aoss: add X1E80100
+Subject: [PATCH 10/20] reset: qcom: aoss: add X1E80100
 
 On X1E80100 the subsystem restart registers live in AOSS_CC_RST_CTL at
 0x0c2f0000, with the LPASS restart at +0x7014 and the Turing (CDSP)
@@ -14,7 +14,7 @@ Assisted-by: Claude Opus 5.5
  1 file changed, 18 insertions(+)
 
 diff --git a/drivers/reset/reset-qcom-aoss.c b/drivers/reset/reset-qcom-aoss.c
-index 93c84d70ef64..ba07d09b02d3 100644
+index 93c84d70e..ba07d09b0 100644
 --- a/drivers/reset/reset-qcom-aoss.c
 +++ b/drivers/reset/reset-qcom-aoss.c
 @@ -41,6 +41,17 @@ static const struct qcom_aoss_desc sdm845_aoss_desc = {
@@ -64,5 +64,5 @@ index 93c84d70ef64..ba07d09b02d3 100644
  };
  MODULE_DEVICE_TABLE(of, qcom_aoss_reset_of_match);
 -- 
-2.55.0
+2.56.1
 

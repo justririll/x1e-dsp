@@ -9,16 +9,16 @@ CDSP with the stock `qcom_q6v5_adsp` remoteproc driver. Neither qebspil nor TZ
 authentication is needed.
 
 Tested on: ASUS Vivobook S15 S5507QA, `linux-msm/laptops-kernel` branch `qcom-laptops` at
-`65f4ae7320b8` (7.3.0-rc7), ASUS 2026 firmware set (CDSP c1-00079), 2026-10-17. The 12
-patches apply cleanly on that commit, in order. They are laid out as an RFC series
+`65f4ae7320b8` (7.3.0-rc7) and `7.4.0-rc1`, ASUS 2026 firmware set (CDSP c1-00079). The 15
+patches apply cleanly on `65f4ae7320b8`, in order. They are laid out as an RFC series
 (`patches/0000-cover-letter.txt`).
 
 Verified with this driver: both DSPs come up, the battery (battmgr on the ADSP) and the
 speakers work, and llama.cpp runs on the NPU (CDSP, FastRPC). An s2idle cycle
 (`pm_test=platform`) resumes with both DSPs running; a real overnight sleep is not tested yet.
 
-There are two versions. `patches/` (12 patches) programs the Q6 core PLL from the
-remoteproc driver; [`clk-provider/`](clk-provider/) (17 patches) moves it into a clock
+There are two versions. `patches/` (15 patches) programs the Q6 core PLL from the
+remoteproc driver; [`clk-provider/`](clk-provider/) (20 patches) moves it into a clock
 provider in `drivers/clk/qcom`. Both are tested; which one goes upstream is open.
 
 ## How it works
@@ -47,11 +47,13 @@ things that the hypervisor (QHEE) would otherwise do:
 | 0001 | tzmem: `qcom,shm-bridge-vmid` self-owner for EL2 (from the jglathe tree) |
 | 0002 | x1-el2 DT: 40-bit DMA ranges, Iris firmware SID, SHM bridge owner (from the jglathe tree) |
 | 0003 | pmic_glink: defer the rpmsg probe until the pmic_glink device exists (battery after DSP start) |
-| 0004–0007 | dt-bindings: PDC and AOSS resets for X1E80100, TCSR halt block, `qcom,x1e80100-{adsp,cdsp}-pil` |
-| 0008–0009 | reset: X1E80100 tables for `reset-qcom-pdc` (audio bit 2, compute bit 7) and `reset-qcom-aoss` |
-| 0010 | **remoteproc: qcom_q6v5_adsp: add X1E80100 ADSP and CDSP for Linux at EL2** |
-| 0011 | hamoa DT: PDC and AOSS reset controllers (reserved), TCSR halt syscon |
-| 0012 | x1-el2 DT: both DSPs on the new compatibles, with their resets and halt registers |
+| 0004–0008 | dt-bindings: PDC and AOSS resets, TCSR halt block, `GCC_TURING_CFG_AHB_CLK`, `qcom,x1e80100-{adsp,cdsp}-pil` |
+| 0009–0010 | reset: X1E80100 tables for `reset-qcom-pdc` (audio bit 2, compute bit 7, guarded with `valid_mask`) and `reset-qcom-aoss` |
+| 0011 | firmware: `qcom_scm`: add `qcom_scm_blsp_qup_cleanup()` (SiP svc 4 cmd 5) |
+| 0012 | clk: `gcc-x1e80100`: add `gcc_turing_cfg_ahb_clk` (`0x45008`) |
+| 0013 | **remoteproc: qcom_q6v5_adsp: add X1E80100 ADSP and CDSP for Linux at EL2** |
+| 0014 | hamoa DT: PDC and AOSS reset controllers (reserved), TCSR halt syscon, `protected-clocks` for `GCC_TURING_CFG_AHB_CLK` |
+| 0015 | x1-el2 DT: both DSPs on the new compatibles with DT `reg-names`, clocks, resets and halt registers |
 
 0001–0003 are general EL2 prerequisites, not DSP-specific, and not mine.
 
@@ -143,9 +145,7 @@ checks the SoC id register for an X1E part.
   letter. The generic Lucid OLE configure helper writes the calibration field differently
   from QHEE, so it can't be reused as is.
 - **Only the needed resets.** The X1E80100 PDC and AOSS reset tables only have the DSP
-  resets; the other bits are unknown.
-- **Raw SMC.** The ADSP stop issues a raw SMC (`0xc2000405`, QUP/GPI channel cleanup) outside
-  `qcom_scm`.
+  resets; the other bits are unknown (and return `-EINVAL`).
 - **Ignored timeouts.** Some timeouts are ignored on purpose, because QHEE ignores them too.
 - **Missing QHEE step.** The CDSP private channel clear that QHEE does is not reproduced.
 - **One device.** Tested on one Vivobook only.

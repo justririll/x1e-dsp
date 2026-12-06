@@ -1,7 +1,7 @@
-From 0a712902f8a679c74e2a6400f9779bdc23ace355 Mon Sep 17 00:00:00 2001
+From 8a96e9e5bfc3ffede757c207a70323efb9065028 Mon Sep 17 00:00:00 2001
 From: Kirill Mitrofanov <kmitrqq@gmail.com>
 Date: Sat, 17 Oct 2026 12:59:42 +0300
-Subject: [PATCH 13/17] dt-bindings: clock: add the X1E80100 QDSP6SS Q6 core
+Subject: [PATCH 16/20] dt-bindings: clock: add the X1E80100 QDSP6SS Q6 core
  clock controller
 
 The Q6 core PLL and core RCG of the X1E80100 ADSP and CDSP sit inside the
@@ -18,7 +18,7 @@ Assisted-by: Claude Opus 5.5
 
 diff --git a/Documentation/devicetree/bindings/clock/qcom,x1e80100-q6sscc.yaml b/Documentation/devicetree/bindings/clock/qcom,x1e80100-q6sscc.yaml
 new file mode 100644
-index 000000000000..48ade573af79
+index 000000000..48ade573a
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/clock/qcom,x1e80100-q6sscc.yaml
 @@ -0,0 +1,50 @@
@@ -74,7 +74,7 @@ index 000000000000..48ade573af79
 +    };
 diff --git a/include/dt-bindings/clock/qcom,x1e80100-q6sscc.h b/include/dt-bindings/clock/qcom,x1e80100-q6sscc.h
 new file mode 100644
-index 000000000000..fe8943a5b600
+index 000000000..fe8943a5b
 --- /dev/null
 +++ b/include/dt-bindings/clock/qcom,x1e80100-q6sscc.h
 @@ -0,0 +1,9 @@
@@ -88,5 +88,5 @@ index 000000000000..fe8943a5b600
 +
 +#endif
 -- 
-2.55.0
+2.56.1
 
