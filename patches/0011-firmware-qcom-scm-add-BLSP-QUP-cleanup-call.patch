@@ -7,7 +7,7 @@ Add qcom_scm_blsp_qup_cleanup() for SiP service 0x04 command 0x05,
 which cleans up QUP/GPI channels before stopping the ADSP clocks on
 X1E80100 when Linux runs at EL2 without the hypervisor.
 
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  drivers/firmware/qcom/qcom_scm.c       | 14 ++++++++++++++
  drivers/firmware/qcom/qcom_scm.h       |  3 +++

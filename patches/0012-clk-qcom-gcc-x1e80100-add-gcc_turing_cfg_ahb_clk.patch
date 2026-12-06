@@ -7,7 +7,7 @@ Expose the GCC Turing CFG AHB branch clock at 0x45008 so the X1E80100
 CDSP remoteproc driver can gate it around the NSP NoC halt through the
 clock framework instead of mapping GCC registers directly.
 
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  drivers/clk/qcom/gcc-x1e80100.c | 17 +++++++++++++++++
  1 file changed, 17 insertions(+)

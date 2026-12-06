@@ -7,7 +7,7 @@ Subject: [PATCH 07/20] dt-bindings: clock: qcom,x1e80100-gcc: add
 Add the GCC Turing CFG AHB branch clock ID used when stopping the CDSP
 from Linux at EL2 without the hypervisor.
 
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  include/dt-bindings/clock/qcom,x1e80100-gcc.h | 1 +
  1 file changed, 1 insertion(+)

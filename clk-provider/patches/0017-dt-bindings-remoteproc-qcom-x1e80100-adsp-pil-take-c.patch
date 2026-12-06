@@ -8,7 +8,7 @@ Replace the q6ss_cc register region with the Q6 core clock provided by
 the X1E80100 QDSP6SS clock controller.
 
 Assisted-by: Claude Opus 5.5
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  .../remoteproc/qcom,x1e80100-adsp-pil.yaml    | 33 +++++++++----------
  1 file changed, 16 insertions(+), 17 deletions(-)

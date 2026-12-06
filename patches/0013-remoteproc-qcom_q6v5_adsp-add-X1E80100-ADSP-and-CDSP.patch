@@ -14,7 +14,7 @@ branch clock comes from GCC, and the BLSP QUP cleanup call goes through
 qcom_scm_blsp_qup_cleanup().
 
 Assisted-by: Claude Opus 5.5
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  drivers/remoteproc/Kconfig          |    5 +
  drivers/remoteproc/qcom_q6v5_adsp.c | 1295 ++++++++++++++++++++++++++-

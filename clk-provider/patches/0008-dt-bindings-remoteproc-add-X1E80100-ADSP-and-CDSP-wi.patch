@@ -11,7 +11,7 @@ take the PDC and AOSS resets, the TCSR halt registers, and the MMIO
 regions and clocks needed for bring-up and stop.
 
 Assisted-by: Claude Opus 5.5
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  .../remoteproc/qcom,x1e80100-adsp-pil.yaml    | 264 ++++++++++++++++++
  1 file changed, 264 insertions(+)

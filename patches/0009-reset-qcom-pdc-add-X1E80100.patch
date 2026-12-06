@@ -9,7 +9,7 @@ are known; guard unpopulated entries in the sparse table with valid_mask
 so unknown reset IDs return -EINVAL instead of toggling bit 0.
 
 Assisted-by: Claude Opus 5.5
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  drivers/reset/reset-qcom-pdc.c | 29 +++++++++++++++++++++++++++--
  1 file changed, 27 insertions(+), 2 deletions(-)

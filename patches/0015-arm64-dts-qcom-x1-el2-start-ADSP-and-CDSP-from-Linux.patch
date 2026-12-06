@@ -10,7 +10,7 @@ reg-names, unprotect GCC_TURING_CFG_AHB_CLK, enable the PDC and AOSS
 reset controllers, and give both DSPs their resets and halt registers.
 
 Assisted-by: Claude Opus 5.5
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  arch/arm64/boot/dts/qcom/x1-el2.dtso | 55 +++++++++++++++++++++++++++-
  1 file changed, 54 insertions(+), 1 deletion(-)

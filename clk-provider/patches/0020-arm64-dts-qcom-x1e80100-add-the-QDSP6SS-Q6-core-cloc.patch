@@ -10,7 +10,7 @@ and enable them in x1-el2.dtso as the core clock of both DSPs (dropping
 the q6ss_cc reg entry from the remoteproc nodes).
 
 Assisted-by: Claude Opus 5.5
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  arch/arm64/boot/dts/qcom/hamoa.dtsi  | 16 ++++++++++++++++
  arch/arm64/boot/dts/qcom/x1-el2.dtso | 21 ++++++++++++++++-----

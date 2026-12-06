@@ -12,7 +12,7 @@ and gate the CDSP Q6SS_CC branches in .unprepare so qcom_q6v5_adsp does
 not map Q6SS_CC directly.
 
 Assisted-by: Claude Opus 5.5
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  drivers/clk/qcom/Kconfig           |   9 +
  drivers/clk/qcom/Makefile          |   1 +

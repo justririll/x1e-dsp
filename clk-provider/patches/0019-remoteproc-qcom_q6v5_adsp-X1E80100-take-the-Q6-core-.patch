@@ -8,7 +8,7 @@ Enable the Q6 core clock through the clock framework and drop direct
 Q6SS_CC MMIO mapping and PLL programming from the remoteproc driver.
 
 Assisted-by: Claude Opus 5.5
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  drivers/remoteproc/qcom_q6v5_adsp.c | 121 ++++++++--------------------
  1 file changed, 32 insertions(+), 89 deletions(-)

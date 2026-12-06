@@ -1,4 +1,4 @@
-> **SLOPWARE.** Written largely by AI agents (Claude Code + Codex) from reverse-engineered
+> **SLOPWARE.** Written largely by AI agents (Claude Code + Codex + Gemini 4 Neon) from reverse-engineered
 > Qualcomm firmware, tested on exactly one laptop. It pokes raw SoC registers. It works here,
 > it may hard-reset yours. No warranty, not upstream quality, read before you run.
 

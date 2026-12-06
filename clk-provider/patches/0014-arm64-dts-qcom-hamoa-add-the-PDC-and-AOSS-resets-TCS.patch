@@ -11,7 +11,7 @@ GCC_TURING_CFG_AHB_CLK is marked protected-clocks so EL1 does not touch
 it under Gunyah.
 
 Assisted-by: Claude Opus 5.5
-Assisted-by: Antigravity
+Assisted-by: Gemini 4 Neon
 ---
  arch/arm64/boot/dts/qcom/hamoa.dtsi | 20 ++++++++++++++++++++
  1 file changed, 20 insertions(+)
